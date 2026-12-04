@@ -23,6 +23,8 @@ if ($LASTEXITCODE -ne 0) { throw "pip install fehlgeschlagen." }
 # Anwendung bauen (Ordner-Variante, startet schneller als --onefile)
 python -m PyInstaller --noconfirm --clean --windowed `
     --name Kleiderkammer `
+    --icon icon.ico `
+    --add-data "icon.ico;." `
     --hidden-import migration `
     main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller fehlgeschlagen." }

@@ -3,3 +3,4 @@ build/
 dist/
 dist_installer/
 *.spec
+/__pycache__

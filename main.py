@@ -13,7 +13,7 @@ from pathlib import Path
 VERSION = "1.0.0"
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -667,6 +667,10 @@ class MainWindow(QMainWindow):
 def main():
     init_db()
     app = QApplication(sys.argv)
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    icon_file = base / "icon.ico"
+    if icon_file.exists():
+        app.setWindowIcon(QIcon(str(icon_file)))
     app.setStyleSheet("""
 QWidget {
     font-size: 16px;

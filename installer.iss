@@ -13,6 +13,7 @@ AppPublisher=Kleiderkammer
 DefaultDirName={autopf}\Kleiderkammer
 DefaultGroupName=Kleiderkammer
 DisableProgramGroupPage=yes
+SetupIconFile=icon.ico
 OutputDir=dist_installer
 OutputBaseFilename=Kleiderkammer_Setup_{#AppVersion}
 Compression=lzma2

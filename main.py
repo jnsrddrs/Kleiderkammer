@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QAction, QIcon
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import auswertung
 import migration
 
 APP_DIR = Path.home() / "Kleiderkammer"
@@ -236,6 +238,9 @@ class MainWindow(QMainWindow):
         export_b = QAction("Besuche exportieren (CSV)…", self)
         export_b.triggered.connect(self.export_besuche)
         datei.addAction(export_b)
+        jahr = QAction("Jahresauswertung (Excel)…", self)
+        jahr.triggered.connect(self.export_jahresauswertung)
+        datei.addAction(jahr)
         datei.addSeparator()
         uebernahme = QAction("Daten aus altem Programm übernehmen…", self)
         uebernahme.triggered.connect(self.migrate)
@@ -591,6 +596,38 @@ class MainWindow(QMainWindow):
                 """
             ).fetchall()
         self._write_csv(path, rows, ["kundennummer", "name", "vorname", "besuchsdatum", "bemerkungen"])
+
+    def export_jahresauswertung(self):
+        with connect() as con:
+            jahre = auswertung.jahre_mit_besuchen(con)
+        if not jahre:
+            QMessageBox.information(self, "Jahresauswertung", "Es sind noch keine Besuche erfasst.")
+            return
+        auswahl, ok = QInputDialog.getItem(
+            self, "Jahresauswertung", "Für welches Jahr?", [str(j) for j in jahre], 0, False
+        )
+        if not ok:
+            return
+        jahr = int(auswahl)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Jahresauswertung speichern",
+            str(Path.home() / f"besuche_{jahr}.xlsx"), "Excel (*.xlsx)",
+        )
+        if not path:
+            return
+        try:
+            with connect() as con:
+                anzahl = auswertung.schreibe_jahresauswertung(con, jahr, path)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Jahresauswertung",
+                f"Die Datei konnte nicht geschrieben werden (ist sie in Excel geöffnet?):\n{exc}",
+            )
+            return
+        self.statusBar().showMessage(f"Jahresauswertung gespeichert: {path}", 8000)
+        QMessageBox.information(
+            self, "Jahresauswertung", f"Auswertung {jahr} mit {anzahl} Besuchen gespeichert:\n{path}"
+        )
 
     def _write_csv(self, path: str, rows, fields: list[str]):
         with open(path, "w", newline="", encoding="utf-8-sig") as fh:

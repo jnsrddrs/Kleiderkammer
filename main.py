@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QAction, QIcon
@@ -138,6 +138,12 @@ class KundeDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        self.besuch_anlegen = False
+        if data:
+            besuch_btn = buttons.addButton(
+                "Speichern und Besuch anlegen", QDialogButtonBox.ActionRole
+            )
+            besuch_btn.clicked.connect(self._save_and_visit)
         hint = QLabel("Leeres Datum bei „Bedürftig bis“ = kein Ablauf hinterlegt.")
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
@@ -155,6 +161,10 @@ class KundeDialog(QDialog):
                 y, m, d = map(int, data["beduerftig_bis"][:10].split("-"))
                 self.bis.setDate(QDate(y, m, d))
             self.bemerkungen.setPlainText(data["bemerkungen"] or "")
+
+    def _save_and_visit(self):
+        self.besuch_anlegen = True
+        self.accept()
 
     def values(self) -> dict:
         bis = self.bis.date()
@@ -375,19 +385,7 @@ class MainWindow(QMainWindow):
         if not self.search.text().strip() or self.kunden.rowCount() != 1:
             return
         self.kunden.selectRow(0)
-        name = f"{self.kunden.item(0, 2).text()} {self.kunden.item(0, 1).text()}".strip()
-        box = QMessageBox(self)
-        box.setWindowTitle("Kunde gefunden")
-        box.setText(f"{name} ({self.kunden.item(0, 0).text()})\n\nWas möchten Sie tun?")
-        besuch = box.addButton("Neuer &Besuch", QMessageBox.AcceptRole)
-        aendern = box.addButton("Kundendaten ä&ndern", QMessageBox.ActionRole)
-        box.addButton("Abbrechen", QMessageBox.RejectRole)
-        box.setDefaultButton(besuch)
-        box.exec()
-        if box.clickedButton() is besuch:
-            self.new_besuch()
-        elif box.clickedButton() is aendern:
-            self.edit_kunde()
+        self.edit_kunde()
         self.search.setFocus()
         self.search.selectAll()
 
@@ -488,6 +486,8 @@ class MainWindow(QMainWindow):
             return
         self.current_id = kid
         self.reload_kunden()
+        if dlg.besuch_anlegen:
+            self._besuch_anlegen(kid)
 
     def delete_kunde(self):
         kid = self.selected_kunde_id()
@@ -509,6 +509,9 @@ class MainWindow(QMainWindow):
         if kid is None:
             QMessageBox.information(self, "Hinweis", "Bitte zuerst einen Kunden auswählen.")
             return
+        self._besuch_anlegen(kid)
+
+    def _besuch_anlegen(self, kid: int):
         dlg = BesuchDialog(self)
         if dlg.exec() != QDialog.Accepted:
             return

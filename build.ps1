@@ -25,6 +25,7 @@ python -m PyInstaller --noconfirm --clean --windowed `
     --name Kleiderkammer `
     --icon icon.ico `
     --add-data "icon.ico;." `
+    --add-data "LICENSE;." `
     --hidden-import migration `
     main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller fehlgeschlagen." }

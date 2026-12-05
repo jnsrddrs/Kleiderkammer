@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QAction, QIcon
@@ -44,6 +44,12 @@ import migration
 APP_DIR = Path.home() / "Kleiderkammer"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "kleiderkammer.db"
+
+
+def resource_path(name: str) -> Path:
+    """Pfad zu einer mitgelieferten Datei (im Entwicklungsordner oder im PyInstaller-Paket)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / name
 
 
 def connect() -> sqlite3.Connection:
@@ -257,6 +263,9 @@ class MainWindow(QMainWindow):
         version = QAction(f"Version {VERSION}", self)
         version.triggered.connect(self.show_version)
         hilfe.addAction(version)
+        lizenz = QAction("Lizenz (MIT)", self)
+        lizenz.triggered.connect(self.show_license)
+        hilfe.addAction(lizenz)
 
     def _build_ui(self):
         search_row = QHBoxLayout()
@@ -688,6 +697,27 @@ class MainWindow(QMainWindow):
             f"Protokoll:\n{log}",
         )
 
+    def show_license(self):
+        datei = resource_path("LICENSE")
+        try:
+            text = datei.read_text(encoding="utf-8")
+        except OSError:
+            QMessageBox.warning(self, "Lizenz", "Die Lizenzdatei wurde nicht gefunden.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Lizenz (MIT)")
+        dlg.resize(640, 480)
+        anzeige = QTextEdit()
+        anzeige.setReadOnly(True)
+        anzeige.setPlainText(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText("Schließen")
+        buttons.rejected.connect(dlg.reject)
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(anzeige)
+        layout.addWidget(buttons)
+        dlg.exec()
+
     def show_version(self):
         QMessageBox.information(self, "Version", f"Kleiderkammer\nVersion {VERSION}")
 
@@ -707,8 +737,7 @@ class MainWindow(QMainWindow):
 def main():
     init_db()
     app = QApplication(sys.argv)
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    icon_file = base / "icon.ico"
+    icon_file = resource_path("icon.ico")
     if icon_file.exists():
         app.setWindowIcon(QIcon(str(icon_file)))
     app.setStyleSheet("""

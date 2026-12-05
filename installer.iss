@@ -14,6 +14,7 @@ DefaultDirName={autopf}\Kleiderkammer
 DefaultGroupName=Kleiderkammer
 DisableProgramGroupPage=yes
 SetupIconFile=icon.ico
+LicenseFile=LICENSE
 OutputDir=dist_installer
 OutputBaseFilename=Kleiderkammer_Setup_{#AppVersion}
 Compression=lzma2
@@ -27,16 +28,13 @@ UninstallDisplayIcon={app}\Kleiderkammer.exe
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
-[Tasks]
-Name: "desktopicon"; Description: "Verknüpfung auf dem Desktop erstellen"; GroupDescription: "Zusätzliche Verknüpfungen:"
-
 [Files]
 Source: "dist\Kleiderkammer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Kleiderkammer"; Filename: "{app}\Kleiderkammer.exe"
 Name: "{group}\Kleiderkammer deinstallieren"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Kleiderkammer"; Filename: "{app}\Kleiderkammer.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Kleiderkammer"; Filename: "{app}\Kleiderkammer.exe"
 
 [Run]
 Filename: "{app}\Kleiderkammer.exe"; Description: "Kleiderkammer jetzt starten"; Flags: nowait postinstall skipifsilent

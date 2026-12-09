@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QAction, QIcon
@@ -112,11 +112,18 @@ def iso_to_de(value: str | None) -> str:
 
 
 class KundeDialog(QDialog):
-    def __init__(self, parent=None, data: dict | None = None):
+    def __init__(self, parent=None, data: dict | None = None, vorschlag_nr: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Kunde" if data else "Neuer Kunde")
         self.resize(560, 640)
         self.nr = QLineEdit()
+        self.mit_besuch = data is not None  # Feld "Besuch am" nur beim Bearbeiten
+        self.besuch = QDateEdit()
+        self.besuch.setCalendarPopup(True)
+        self.besuch.setDisplayFormat("dd.MM.yyyy")
+        self.besuch.setSpecialValueText("kein Besuch")
+        self.besuch.setMinimumDate(QDate(1900, 1, 1))
+        self.besuch.setDate(QDate.currentDate())  # Standard: heute; 1900 = kein Besuch
         self.name = QLineEdit()
         self.vorname = QLineEdit()
         self.telefon = QLineEdit()
@@ -141,18 +148,20 @@ class KundeDialog(QDialog):
         form.addRow("Angehörige Kinder*", self.kinder)
         form.addRow("Bedürftig bis", self.bis)
         form.addRow("Bemerkungen", self.bemerkungen)
+        if data:
+            form.addRow("Besuch am", self.besuch)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Speichern")
         buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        self.besuch_anlegen = False
+        hinweis = "Leeres Datum bei „Bedürftig bis“ = kein Ablauf hinterlegt."
         if data:
-            besuch_btn = buttons.addButton(
-                "Speichern und Besuch anlegen", QDialogButtonBox.ActionRole
+            hinweis += (
+                "\nBeim Speichern wird ein Besuch zum Datum „Besuch am“ angelegt (vorbelegt: heute). "
+                "Für „kein Besuch“ das Datum auf das früheste Datum stellen."
             )
-            besuch_btn.clicked.connect(self._save_and_visit)
-        hint = QLabel("Leeres Datum bei „Bedürftig bis“ = kein Ablauf hinterlegt.")
+        hint = QLabel(hinweis)
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -169,15 +178,17 @@ class KundeDialog(QDialog):
                 y, m, d = map(int, data["beduerftig_bis"][:10].split("-"))
                 self.bis.setDate(QDate(y, m, d))
             self.bemerkungen.setPlainText(data["bemerkungen"] or "")
-
-    def _save_and_visit(self):
-        self.besuch_anlegen = True
-        self.accept()
+        elif vorschlag_nr:
+            self.nr.setText(vorschlag_nr)
+            self.nr.selectAll()
 
     def values(self) -> dict:
         bis = self.bis.date()
         bis_iso = None if bis == QDate(1900, 1, 1) else bis.toString("yyyy-MM-dd")
+        besuch = self.besuch.date()
+        besuch_iso = None if besuch == QDate(1900, 1, 1) else besuch.toString("yyyy-MM-dd")
         return {
+            "besuchsdatum": besuch_iso if self.mit_besuch else None,
             "kundennummer": self.nr.text().strip(),
             "name": self.name.text().strip(),
             "vorname": self.vorname.text().strip(),
@@ -270,7 +281,7 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         search_row = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Suche Name, Vorname, Kundennummer, Telefon")
+        self.search.setPlaceholderText("Suche Kundennummer oder Nachname")
         self.search.textChanged.connect(self.reload_kunden)
         self.search.returnPressed.connect(self.on_search_enter)
         self.filter = QComboBox()
@@ -348,9 +359,9 @@ class MainWindow(QMainWindow):
         mode = self.filter.currentIndex()
         sql = """
             SELECT * FROM kunden
-            WHERE (name LIKE ? OR vorname LIKE ? OR kundennummer LIKE ? OR IFNULL(telefonnummer,'') LIKE ?)
+            WHERE (name LIKE ? OR kundennummer LIKE ?)
         """
-        params: list = [text, text, text, text]
+        params: list = [text, text]
         if mode == 1:
             sql += " AND beduerftig_bis IS NOT NULL AND beduerftig_bis >= ?"
             params.append(today_iso())
@@ -438,8 +449,19 @@ class MainWindow(QMainWindow):
             self.besuche.setItem(i, 1, QTableWidgetItem(v["bemerkungen"] or ""))
         self.besuche.resizeColumnsToContents()
 
+    def naechste_kundennummer(self) -> str:
+        """Höchste rein numerische Kundennummer + 1 (leer, wenn es noch keine gibt)."""
+        with connect() as con:
+            hoechste = con.execute(
+                """
+                SELECT MAX(CAST(kundennummer AS INTEGER)) FROM kunden
+                WHERE kundennummer <> '' AND kundennummer NOT GLOB '*[^0-9]*'
+                """
+            ).fetchone()[0]
+        return str(hoechste + 1) if hoechste is not None else ""
+
     def new_kunde(self):
-        dlg = KundeDialog(self)
+        dlg = KundeDialog(self, vorschlag_nr=self.naechste_kundennummer())
         if dlg.exec() != QDialog.Accepted:
             return
         data = dlg.values()
@@ -480,6 +502,19 @@ class MainWindow(QMainWindow):
         if not data["kundennummer"] or not data["name"] or not data["vorname"]:
             QMessageBox.warning(self, "Hinweis", "Kundennummer, Name und Vorname sind Pflicht.")
             return
+        besuch = data["besuchsdatum"]
+        if besuch:
+            with connect() as con:
+                schon_da = con.execute(
+                    "SELECT 1 FROM besuche WHERE kunde_id=? AND substr(besuchsdatum,1,10)=?",
+                    (kid, besuch),
+                ).fetchone()
+            if schon_da and QMessageBox.question(
+                self, "Besuch bereits erfasst",
+                f"Für den {iso_to_de(besuch)} ist schon ein Besuch erfasst.\n"
+                "Trotzdem einen weiteren Besuch anlegen?",
+            ) != QMessageBox.Yes:
+                besuch = None
         try:
             with connect() as con:
                 con.execute(
@@ -495,13 +530,20 @@ class MainWindow(QMainWindow):
                         data["bemerkungen"], now_iso(), kid,
                     ),
                 )
+                if besuch:
+                    con.execute(
+                        "INSERT INTO besuche(kunde_id, besuchsdatum, bemerkungen, angelegt_am) "
+                        "VALUES (?,?,?,?)",
+                        (kid, besuch, None, now_iso()),
+                    )
         except sqlite3.IntegrityError:
             QMessageBox.warning(self, "Hinweis", "Diese Kundennummer existiert bereits.")
             return
         self.current_id = kid
         self.reload_kunden()
-        if dlg.besuch_anlegen:
-            self._besuch_anlegen(kid)
+        self.on_kunde_selected()
+        if besuch:
+            self.statusBar().showMessage(f"Besuch am {iso_to_de(besuch)} angelegt.", 8000)
 
     def delete_kunde(self):
         kid = self.selected_kunde_id()

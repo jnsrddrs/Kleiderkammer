@@ -10,10 +10,10 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
-from PySide6.QtCore import QDate, Qt
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtCore import QDate, QEvent, Qt
+from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QTextCharFormat
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTableWidget,
@@ -94,6 +95,27 @@ def init_db() -> None:
         )
 
 
+def naechste_kundennummer(con: sqlite3.Connection) -> str:
+    """Vorschlag für eine neue Kundennummer, vierstellig wenn möglich.
+
+    1. Höchste vierstellige Nummer (1000-9999) + 1; gibt es keine, dann 1000.
+    2. Ist 9999 schon vergeben, die höchste rein numerische Nummer + 1 (dann fünfstellig).
+    """
+    vier = con.execute(
+        "SELECT MAX(CAST(kundennummer AS INTEGER)) FROM kunden "
+        "WHERE kundennummer GLOB '[1-9][0-9][0-9][0-9]'"
+    ).fetchone()[0]
+    if vier is None:
+        return "1000"
+    if vier < 9999:
+        return str(vier + 1)
+    hoechste = con.execute(
+        "SELECT MAX(CAST(kundennummer AS INTEGER)) FROM kunden "
+        "WHERE kundennummer <> '' AND kundennummer NOT GLOB '*[^0-9]*'"
+    ).fetchone()[0]
+    return str(hoechste + 1)
+
+
 def today_iso() -> str:
     return date.today().isoformat()
 
@@ -111,18 +133,49 @@ def iso_to_de(value: str | None) -> str:
         return value
 
 
+class OptionalDateEdit(QDateEdit):
+    """Datumsfeld mit Kalender, das leer sein darf (leer = frühestes Datum, 01.01.1900).
+
+    Ist das Feld leer, öffnet der Kalender im aktuellen Monat statt im Jahr 1900
+    und hebt den heutigen Tag hervor. Der Wert bleibt dabei unverändert.
+    """
+
+    LEER = QDate(1900, 1, 1)
+
+    def __init__(self, special_text: str, parent=None):
+        super().__init__(parent)
+        self.setCalendarPopup(True)
+        self.setDisplayFormat("dd.MM.yyyy")
+        self.setSpecialValueText(special_text)
+        self.setMinimumDate(self.LEER)
+        kalender = self.calendarWidget()
+        heute = QTextCharFormat()
+        heute.setFontWeight(QFont.Bold)
+        heute.setBackground(QColor("#ffe08a"))
+        kalender.setDateTextFormat(QDate.currentDate(), heute)
+        kalender.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if (
+            obj is self.calendarWidget()
+            and event.type() == QEvent.Show
+            and self.date() == self.LEER
+        ):
+            heute = QDate.currentDate()
+            obj.setCurrentPage(heute.year(), heute.month())
+        return super().eventFilter(obj, event)
+
+
 class KundeDialog(QDialog):
     def __init__(self, parent=None, data: dict | None = None, vorschlag_nr: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Kunde" if data else "Neuer Kunde")
-        self.resize(560, 640)
+        bildschirm = QGuiApplication.primaryScreen()
+        hoehe = min(960, int(bildschirm.availableGeometry().height() * 0.92)) if bildschirm else 760
+        self.resize(640, hoehe)
         self.nr = QLineEdit()
         self.mit_besuch = data is not None  # Feld "Besuch am" nur beim Bearbeiten
-        self.besuch = QDateEdit()
-        self.besuch.setCalendarPopup(True)
-        self.besuch.setDisplayFormat("dd.MM.yyyy")
-        self.besuch.setSpecialValueText("kein Besuch")
-        self.besuch.setMinimumDate(QDate(1900, 1, 1))
+        self.besuch = OptionalDateEdit("kein Besuch")
         self.besuch.setDate(QDate.currentDate())  # Standard: heute; 1900 = kein Besuch
         self.name = QLineEdit()
         self.vorname = QLineEdit()
@@ -131,22 +184,20 @@ class KundeDialog(QDialog):
         self.erwachsene.setRange(0, 99)
         self.kinder = QSpinBox()
         self.kinder.setRange(0, 99)
-        self.bis = QDateEdit()
-        self.bis.setCalendarPopup(True)
-        self.bis.setDisplayFormat("dd.MM.yyyy")
-        self.bis.setSpecialValueText("kein Datum")
-        self.bis.setMinimumDate(QDate(1900, 1, 1))
-        self.bis.setDate(QDate(1900, 1, 1))
+        self.bis = OptionalDateEdit("kein Datum")
+        self.bis.setDate(OptionalDateEdit.LEER)
         self.bemerkungen = QTextEdit()
-        self.bemerkungen.setMinimumHeight(220)
+        self.bemerkungen.setMinimumHeight(120)  # wächst mit dem Dialog (siehe resize oben)
+        self.bemerkungen.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow("Kundennummer*", self.nr)
         form.addRow("Name*", self.name)
         form.addRow("Vorname*", self.vorname)
         form.addRow("Telefon", self.telefon)
         form.addRow("Angehörige Erwachsene*", self.erwachsene)
         form.addRow("Angehörige Kinder*", self.kinder)
-        form.addRow("Bedürftig bis", self.bis)
+        form.addRow("Berechtigt bis", self.bis)
         form.addRow("Bemerkungen", self.bemerkungen)
         if data:
             form.addRow("Besuch am", self.besuch)
@@ -155,7 +206,7 @@ class KundeDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        hinweis = "Leeres Datum bei „Bedürftig bis“ = kein Ablauf hinterlegt."
+        hinweis = "Leeres Datum bei „Berechtigt bis“ = kein Ablauf hinterlegt."
         if data:
             hinweis += (
                 "\nBeim Speichern wird ein Besuch zum Datum „Besuch am“ angelegt (vorbelegt: heute). "
@@ -164,7 +215,7 @@ class KundeDialog(QDialog):
         hint = QLabel(hinweis)
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
+        layout.addLayout(form, 1)
         layout.addWidget(hint)
         layout.addWidget(buttons)
         if data:
@@ -212,6 +263,7 @@ class BesuchDialog(QDialog):
         self.bemerkungen = QTextEdit()
         self.bemerkungen.setMinimumHeight(220)
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow("Besuchsdatum*", self.datum)
         form.addRow("Bemerkungen", self.bemerkungen)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -285,7 +337,7 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(self.reload_kunden)
         self.search.returnPressed.connect(self.on_search_enter)
         self.filter = QComboBox()
-        self.filter.addItems(["Alle", "Aktuell bedürftig", "Abgelaufen oder ohne Datum"])
+        self.filter.addItems(["Alle", "Aktuell berechtigt", "Abgelaufen oder ohne Datum"])
         self.filter.currentIndexChanged.connect(self.reload_kunden)
         neu = QPushButton("Neuer Kunde")
         neu.clicked.connect(self.new_kunde)
@@ -295,19 +347,23 @@ class MainWindow(QMainWindow):
         loeschen.clicked.connect(self.delete_kunde)
         search_row.addWidget(self.search, 1)
         search_row.addWidget(self.filter)
-        search_row.addWidget(neu)
-        search_row.addWidget(bearbeiten)
-        search_row.addWidget(loeschen)
+        # Buttons in eigener Zeile, damit das Suchfeld nicht zusammengedrückt wird
+        kunde_btns = QHBoxLayout()
+        kunde_btns.addWidget(neu)
+        kunde_btns.addWidget(bearbeiten)
+        kunde_btns.addWidget(loeschen)
+        kunde_btns.addStretch()
 
         self.kunden = QTableWidget(0, 7)
         self.kunden.setHorizontalHeaderLabels(
-            ["Nr.", "Name", "Vorname", "Telefon", "Erw.", "Kinder", "Bedürftig bis"]
+            ["Nr.", "Name", "Vorname", "Telefon", "Erw.", "Kinder", "Berechtigt bis"]
         )
         self.kunden.setSelectionBehavior(QTableWidget.SelectRows)
         self.kunden.setSelectionMode(QTableWidget.SingleSelection)
         self.kunden.setEditTriggers(QTableWidget.NoEditTriggers)
         self.kunden.verticalHeader().setVisible(False)
         self.kunden.itemSelectionChanged.connect(self.on_kunde_selected)
+        self.kunden.cellDoubleClicked.connect(self.on_kunde_doppelklick)
         self.kunden.horizontalHeader().setStretchLastSection(True)
 
         self.detail = QLabel("Kein Kunde ausgewählt.")
@@ -346,6 +402,7 @@ class MainWindow(QMainWindow):
         left = QWidget()
         lv = QVBoxLayout(left)
         lv.addLayout(search_row)
+        lv.addLayout(kunde_btns)
         lv.addWidget(self.kunden)
         splitter.addWidget(left)
         splitter.addWidget(right)
@@ -391,7 +448,11 @@ class MainWindow(QMainWindow):
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if row["beduerftig_bis"] and row["beduerftig_bis"] < today_iso():
-                    item.setForeground(Qt.darkRed)
+                    # abgelaufen: dunkelrot UND fett, damit es nicht nur an der Farbe hängt
+                    item.setForeground(QColor("#9b0000"))
+                    schrift = QFont(item.font())
+                    schrift.setBold(True)
+                    item.setFont(schrift)
                 self.kunden.setItem(i, col, item)
         self.kunden.resizeColumnsToContents()
         self.stats.setText(
@@ -414,6 +475,10 @@ class MainWindow(QMainWindow):
         self.search.setFocus()
         self.search.selectAll()
 
+    def on_kunde_doppelklick(self, row: int, _column: int):
+        self.kunden.selectRow(row)
+        self.edit_kunde()
+
     def selected_kunde_id(self) -> int | None:
         row = self.kunden.currentRow()
         if row < 0 or row >= len(getattr(self, "_ids", [])):
@@ -434,12 +499,12 @@ class MainWindow(QMainWindow):
         ablauf = iso_to_de(row["beduerftig_bis"]) or "kein Datum"
         warn = ""
         if row["beduerftig_bis"] and row["beduerftig_bis"] < today_iso():
-            warn = "\nHinweis: Bedürftigkeit ist abgelaufen."
+            warn = "\nHinweis: Berechtigung ist abgelaufen."
         self.detail.setText(
             f"{row['vorname']} {row['name']}  ({row['kundennummer']})\n"
             f"Telefon: {row['telefonnummer'] or '–'}\n"
             f"Angehörige: {row['anzahl_erwachsene']} Erwachsene, {row['anzahl_kinder']} Kinder\n"
-            f"Bedürftig bis: {ablauf}{warn}\n"
+            f"Berechtigt bis: {ablauf}{warn}\n"
             f"Bemerkungen: {row['bemerkungen'] or '–'}"
         )
         self._visit_ids = [v["id"] for v in visits]
@@ -449,19 +514,10 @@ class MainWindow(QMainWindow):
             self.besuche.setItem(i, 1, QTableWidgetItem(v["bemerkungen"] or ""))
         self.besuche.resizeColumnsToContents()
 
-    def naechste_kundennummer(self) -> str:
-        """Höchste rein numerische Kundennummer + 1 (leer, wenn es noch keine gibt)."""
-        with connect() as con:
-            hoechste = con.execute(
-                """
-                SELECT MAX(CAST(kundennummer AS INTEGER)) FROM kunden
-                WHERE kundennummer <> '' AND kundennummer NOT GLOB '*[^0-9]*'
-                """
-            ).fetchone()[0]
-        return str(hoechste + 1) if hoechste is not None else ""
-
     def new_kunde(self):
-        dlg = KundeDialog(self, vorschlag_nr=self.naechste_kundennummer())
+        with connect() as con:
+            vorschlag = naechste_kundennummer(con)
+        dlg = KundeDialog(self, vorschlag_nr=vorschlag)
         if dlg.exec() != QDialog.Accepted:
             return
         data = dlg.values()
@@ -769,11 +825,120 @@ class MainWindow(QMainWindow):
             "Kleiderkammer",
             f"Version {VERSION}\n\n"
             "Lokale Verwaltung von Kunden und Besuchen.\n\n"
-            "Bedürftig bis: leer lassen, wenn kein Ablauf hinterlegt ist. "
+            "Berechtigt bis: leer lassen, wenn kein Ablauf hinterlegt ist. "
             "Abgelaufene Daten werden rot markiert.\n"
             "Sicherung über Datei → Datenbank sichern.\n\n"
             f"Datenbank:\n{DB_PATH}",
         )
+
+
+STYLESHEET = """
+QWidget {
+    font-size: 16px;
+    color: #000000;
+}
+QMainWindow, QDialog {
+    background: #f4f1ea;
+}
+QLineEdit, QComboBox, QSpinBox, QDateEdit {
+    font-size: 16px;
+    min-height: 36px;
+    padding: 4px 8px;
+    background: #ffffff;
+    border: 2px solid #000000;
+}
+/* QTextEdit ohne min-height: sonst überschreibt das Stylesheet setMinimumHeight() */
+QTextEdit {
+    font-size: 16px;
+    padding: 4px 8px;
+    background: #ffffff;
+    border: 2px solid #000000;
+}
+QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus {
+    border: 3px solid #0b3d91;
+    background: #fffbe0;
+}
+QPushButton {
+    font-size: 16px;
+    font-weight: 600;
+    min-height: 42px;
+    padding: 6px 14px;
+    background: #1f4a3e;
+    color: #ffffff;
+    border: 2px solid #0f2b24;
+    border-radius: 4px;
+}
+QPushButton:hover {
+    background: #2f5d50;
+}
+QPushButton:pressed {
+    background: #0f2b24;
+}
+QPushButton:focus {
+    border: 3px solid #000000;
+}
+QPushButton:disabled {
+    background: #cfc9bc;
+    color: #3a3a3a;
+    border: 2px solid #6b6458;
+}
+QTableWidget {
+    font-size: 16px;
+    background: #ffffff;
+    border: 2px solid #000000;
+    gridline-color: #6b6458;
+    selection-background-color: #0b3d91;
+    selection-color: #ffffff;
+}
+QTableWidget::item {
+    padding: 4px;
+}
+QTableWidget::item:selected, QTableWidget::item:selected:!active {
+    background: #0b3d91;
+    color: #ffffff;
+}
+QHeaderView::section {
+    font-size: 16px;
+    font-weight: 700;
+    padding: 8px;
+    background: #d6cfbf;
+    color: #000000;
+    border: 1px solid #6b6458;
+}
+QLabel {
+    font-size: 16px;
+}
+QMenuBar {
+    background: #e4ddcd;
+}
+QMenuBar::item {
+    padding: 6px 12px;
+    background: transparent;
+}
+QMenuBar::item:selected {
+    background: #0b3d91;
+    color: #ffffff;
+}
+QMenu {
+    background: #ffffff;
+    border: 2px solid #000000;
+}
+QMenu::item {
+    padding: 8px 32px 8px 16px;
+}
+QMenu::item:selected {
+    background: #0b3d91;
+    color: #ffffff;
+}
+QMenu::separator {
+    height: 2px;
+    background: #6b6458;
+    margin: 4px 8px;
+}
+QStatusBar {
+    font-size: 16px;
+}
+"""
 
 
 def main():
@@ -782,52 +947,7 @@ def main():
     icon_file = resource_path("icon.ico")
     if icon_file.exists():
         app.setWindowIcon(QIcon(str(icon_file)))
-    app.setStyleSheet("""
-QWidget {
-    font-size: 16px;
-}
-QMainWindow, QDialog {
-    background: #f4f1ea;
-}
-QLineEdit, QTextEdit, QComboBox, QSpinBox, QDateEdit {
-    font-size: 16px;
-    min-height: 36px;
-    padding: 4px 8px;
-    background: white;
-    border: 1px solid #8a8175;
-}
-QPushButton {
-    font-size: 16px;
-    min-height: 42px;
-    padding: 6px 14px;
-    background: #2f5d50;
-    color: white;
-    border: none;
-    border-radius: 4px;
-}
-QPushButton:hover {
-    background: #3d7564;
-}
-QTableWidget {
-    font-size: 16px;
-    background: white;
-    gridline-color: #d9d3c7;
-    alternate-background-color: #f7f4ee;
-}
-QHeaderView::section {
-    font-size: 15px;
-    font-weight: 600;
-    padding: 8px;
-    background: #e7e1d6;
-    border: none;
-}
-QLabel {
-    font-size: 16px;
-}
-QStatusBar {
-    font-size: 14px;
-}
-""")
+    app.setStyleSheet(STYLESHEET)
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 from PySide6.QtCore import QDate, QEvent, Qt
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QTextCharFormat
@@ -98,17 +98,20 @@ def init_db() -> None:
 def naechste_kundennummer(con: sqlite3.Connection) -> str:
     """Vorschlag für eine neue Kundennummer, vierstellig wenn möglich.
 
-    1. Höchste vierstellige Nummer (1000-9999) + 1; gibt es keine, dann 1000.
-    2. Ist 9999 schon vergeben, die höchste rein numerische Nummer + 1 (dann fünfstellig).
+    1. Kleinste freie vierstellige Nummer (1000-9999). Nummern gelöschter Kunden
+       werden damit wieder vergeben.
+    2. Sind alle 9000 vierstelligen Nummern vergeben, die höchste rein numerische
+       Nummer + 1 (dann fünfstellig).
     """
-    vier = con.execute(
-        "SELECT MAX(CAST(kundennummer AS INTEGER)) FROM kunden "
-        "WHERE kundennummer GLOB '[1-9][0-9][0-9][0-9]'"
-    ).fetchone()[0]
-    if vier is None:
-        return "1000"
-    if vier < 9999:
-        return str(vier + 1)
+    vergeben = {
+        int(r[0])
+        for r in con.execute(
+            "SELECT kundennummer FROM kunden WHERE kundennummer GLOB '[1-9][0-9][0-9][0-9]'"
+        )
+    }
+    for nummer in range(1000, 10000):
+        if nummer not in vergeben:
+            return str(nummer)
     hoechste = con.execute(
         "SELECT MAX(CAST(kundennummer AS INTEGER)) FROM kunden "
         "WHERE kundennummer <> '' AND kundennummer NOT GLOB '*[^0-9]*'"

@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 
 from PySide6.QtCore import QDate, QEvent, Qt
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QTextCharFormat
@@ -177,7 +177,6 @@ class KundeDialog(QDialog):
         hoehe = min(960, int(bildschirm.availableGeometry().height() * 0.92)) if bildschirm else 760
         self.resize(640, hoehe)
         self.nr = QLineEdit()
-        self.mit_besuch = data is not None  # Feld "Besuch am" nur beim Bearbeiten
         self.besuch = OptionalDateEdit("kein Besuch")
         self.besuch.setDate(QDate.currentDate())  # Standard: heute; 1900 = kein Besuch
         self.name = QLineEdit()
@@ -202,19 +201,21 @@ class KundeDialog(QDialog):
         form.addRow("Angehörige Kinder*", self.kinder)
         form.addRow("Berechtigt bis", self.bis)
         form.addRow("Bemerkungen", self.bemerkungen)
-        if data:
-            form.addRow("Besuch am", self.besuch)
+        form.addRow("Besuch am", self.besuch)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Speichern")
         buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        hinweis = "Leeres Datum bei „Berechtigt bis“ = kein Ablauf hinterlegt."
-        if data:
-            hinweis += (
-                "\nBeim Speichern wird ein Besuch zum Datum „Besuch am“ angelegt (vorbelegt: heute). "
-                "Für „kein Besuch“ das Datum auf das früheste Datum stellen."
-            )
+        # Schrift in diesem Dialog durchgehend fett (Lesbarkeit)
+        self.setStyleSheet(
+            "QLabel, QLineEdit, QTextEdit, QSpinBox, QDateEdit, QComboBox { font-weight: bold; }"
+        )
+        hinweis = (
+            "Leeres Datum bei „Berechtigt bis“ = kein Ablauf hinterlegt.\n"
+            "Beim Speichern wird ein Besuch zum Datum „Besuch am“ angelegt (vorbelegt: heute). "
+            "Für „kein Besuch“ das Datum auf das früheste Datum stellen."
+        )
         hint = QLabel(hinweis)
         hint.setWordWrap(True)
         layout = QVBoxLayout(self)
@@ -242,7 +243,7 @@ class KundeDialog(QDialog):
         besuch = self.besuch.date()
         besuch_iso = None if besuch == QDate(1900, 1, 1) else besuch.toString("yyyy-MM-dd")
         return {
-            "besuchsdatum": besuch_iso if self.mit_besuch else None,
+            "besuchsdatum": besuch_iso,
             "kundennummer": self.nr.text().strip(),
             "name": self.name.text().strip(),
             "vorname": self.vorname.text().strip(),
@@ -543,10 +544,21 @@ class MainWindow(QMainWindow):
                     ),
                 )
                 self.current_id = cur.lastrowid
+                if data["besuchsdatum"]:
+                    con.execute(
+                        "INSERT INTO besuche(kunde_id, besuchsdatum, bemerkungen, angelegt_am) "
+                        "VALUES (?,?,?,?)",
+                        (self.current_id, data["besuchsdatum"], None, now_iso()),
+                    )
         except sqlite3.IntegrityError:
             QMessageBox.warning(self, "Hinweis", "Diese Kundennummer existiert bereits.")
             return
         self.reload_kunden()
+        self.on_kunde_selected()
+        if data["besuchsdatum"]:
+            self.statusBar().showMessage(
+                f"Kunde angelegt, Besuch am {iso_to_de(data['besuchsdatum'])} angelegt.", 8000
+            )
 
     def edit_kunde(self):
         kid = self.selected_kunde_id()
